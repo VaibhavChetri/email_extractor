@@ -1,0 +1,96 @@
+# ============================================================
+# Email-to-LLM Processing Pipeline — Docker Compose
+# ============================================================
+# Usage: docker-compose up --build
+# Services: api, worker, beat, flower, postgres, redis
+
+version: "3.9"
+
+x-app-common: &app-common
+  build: .
+  env_file: .env
+  environment:
+    # Override localhost with container hostnames
+    DATABASE_URL: postgresql+asyncpg://emailllm:emailllm@postgres:5432/email_llm
+    DATABASE_URL_SYNC: postgresql://emailllm:emailllm@postgres:5432/email_llm
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+  volumes:
+    - .:/app
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  # --- FastAPI Server ---
+  api:
+    <<: *app-common
+    container_name: email-llm-api
+    ports:
+      - "8000:8000"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    restart: unless-stopped
+
+  # --- Celery Worker ---
+  worker:
+    <<: *app-common
+    container_name: email-llm-worker
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=4
+    restart: unless-stopped
+
+  # --- Celery Beat Scheduler ---
+  beat:
+    <<: *app-common
+    container_name: email-llm-beat
+    command: celery -A app.workers.celery_app beat --loglevel=info
+    restart: unless-stopped
+
+  # --- Flower (Celery Monitoring) ---
+  flower:
+    <<: *app-common
+    container_name: email-llm-flower
+    ports:
+      - "5555:5555"
+    command: celery -A app.workers.celery_app flower --port=5555
+    restart: unless-stopped
+
+  # --- PostgreSQL ---
+  postgres:
+    image: postgres:16-alpine
+    container_name: email-llm-postgres
+    environment:
+      POSTGRES_USER: emailllm
+      POSTGRES_PASSWORD: emailllm
+      POSTGRES_DB: email_llm
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U emailllm -d email_llm"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # --- Redis ---
+  redis:
+    image: redis:7-alpine
+    container_name: email-llm-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
